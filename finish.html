@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0d0d0d">
+  <title>Sprint Timer — Finish</title>
+  <link rel="stylesheet" href="styles.css">
+
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
+
+  <script src="js/firebase-config.js"  defer></script>
+  <script src="js/timer.js"            defer></script>
+  <script src="js/motion-detector.js"  defer></script>
+  <script src="js/sync.js"             defer></script>
+
+  <style>
+    .sync-bar { width:100%; max-width:640px; padding:10px 14px; border-radius:8px; font-size:.85rem; text-align:center; background:var(--surface2); color:var(--text-dim); transition:all .3s; display:none; line-height:1.4; }
+    .sync-bar.connected    { background:#0d200d; color:#00e676; font-weight:600; }
+    .sync-bar.reconnecting { background:#201800; color:#ff8c00; }
+    .sync-bar.failed       { background:#1f0000; color:#ff6666; }
+
+    .cam-btn { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; width:100%; height:100%; background:#111; border:none; cursor:pointer; padding:20px; -webkit-tap-highlight-color:transparent; }
+    .cam-btn .lbl { font-size:1.1rem; font-weight:700; color:#fff; background:#ff4e00; padding:14px 28px; border-radius:50px; }
+    .cam-btn .sub { font-size:.82rem; color:#888; text-align:center; max-width:270px; line-height:1.5; }
+
+    .perm-box { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; width:100%; height:100%; background:#1a0000; padding:20px; text-align:center; }
+    .perm-box h3 { color:#ff4444; }
+    .perm-steps { background:#2a0000; border-radius:10px; padding:14px 16px; text-align:left; font-size:.8rem; color:#ccc; line-height:1.9; width:100%; max-width:300px; }
+    .retry-btn { background:#ff4e00; color:#fff; border:none; padding:12px 28px; border-radius:50px; font-size:.95rem; font-weight:700; cursor:pointer; margin-top:4px; }
+
+    .cam-placeholder { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; width:100%; height:100%; background:#111; padding:20px; font-size:.88rem; color:#555; text-align:center; }
+
+    .motion-row { width:100%; max-width:640px; display:flex; align-items:center; gap:10px; font-size:.8rem; color:var(--text-dim); }
+    .motion-bg  { flex:1; height:8px; background:var(--surface2); border-radius:4px; overflow:hidden; }
+    .motion-fill{ height:100%; width:0%; background:var(--green); border-radius:4px; transition:width .08s, background .08s; }
+
+    .detecting { width:100%; max-width:640px; padding:14px 16px; background:#003300; border:2px solid #00e676; border-radius:10px; text-align:center; font-size:1rem; font-weight:700; color:#00e676; display:none; animation:dp 1.2s ease-in-out infinite; }
+    @keyframes dp { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    .btn-stop { background:#ff1744; color:#fff; font-size:1.05rem; font-weight:700; border:none; border-radius:var(--radius); padding:16px 32px; width:100%; max-width:640px; cursor:pointer; display:none; -webkit-tap-highlight-color:transparent; }
+    .btn-stop:active { transform:scale(.97); }
+
+    .sess-join { width:100%; max-width:640px; background:var(--surface); border-radius:var(--radius); padding:16px; display:flex; flex-direction:column; gap:12px; }
+    .join-row { display:flex; gap:10px; align-items:center; }
+
+    .retry-sync { display:none; width:100%; max-width:640px; padding:12px; background:#ff4e00; color:#fff; border:none; border-radius:50px; font-size:.9rem; font-weight:700; cursor:pointer; text-align:center; }
+  </style>
+</head>
+<body>
+
+  <div class="page-header">
+    <a href="index.html" class="back-btn">← Home</a>
+    <h2>🏁 Finish Camera</h2>
+    <span class="badge" id="sync-badge">● Disconnected</span>
+  </div>
+
+  <div class="app" style="padding-top:12px; gap:16px;">
+
+    <div class="timer-display" id="timer-display">00:00<span class="ms">.00</span></div>
+    <div class="status-banner waiting" id="status-banner">Enter Session ID below</div>
+
+    <div class="sync-bar" id="sync-bar">📡 Connecting…</div>
+    <button class="retry-sync" id="btn-retry-sync">🔄 Retry Connection</button>
+
+    <div class="detecting" id="detecting">
+      👁 DETECTING RUNNER — stand clear of the finish line
+    </div>
+
+    <!-- Camera area -->
+    <div class="camera-wrap" style="position:relative;" id="cam-wrap">
+      <div class="cam-placeholder" id="cam-waiting">
+        <span style="font-size:48px">🏁</span>
+        <span style="max-width:220px;line-height:1.5;">Join a session first using the panel below</span>
+      </div>
+      <button class="cam-btn" id="btn-cam" style="display:none;">
+        <span style="font-size:52px">📷</span>
+        <span class="lbl">Tap to Enable Camera</span>
+        <span class="sub">When prompted at the top, tap <strong>"Allow"</strong></span>
+      </button>
+      <video id="video" autoplay playsinline muted
+             style="display:none; position:absolute; top:0; left:0; width:100%; height:100%; object-fit:cover;"></video>
+      <canvas id="canvas" class="display-canvas" style="display:none;"></canvas>
+      <div class="perm-box" id="perm-denied" style="display:none;">
+        <span style="font-size:44px">🚫</span>
+        <h3>Camera Blocked</h3>
+        <div class="perm-steps">
+          <strong>iPhone/iPad:</strong> Settings → Safari → Camera → Allow<br><br>
+          <strong>Android:</strong> Tap 🔒 in address bar → Camera → Allow<br><br>
+          <strong>Windows/Mac:</strong> Tap 🔒 in address bar → Camera → Allow
+        </div>
+        <button class="retry-btn" id="btn-retry-cam">↺ Retry Camera</button>
+      </div>
+    </div>
+
+    <p class="line-hint" id="line-hint" style="display:none;">
+      👆 Drag the <strong>🏁 FINISH</strong> line left/right to reposition it
+    </p>
+
+    <div class="motion-row" id="motion-row" style="display:none;">
+      <span class="motion-indicator" id="m-dot"></span>
+      <span>Motion</span>
+      <div class="motion-bg"><div class="motion-fill" id="m-bar"></div></div>
+      <span id="m-val" style="font-family:monospace;min-width:50px;text-align:right;">0</span>
+      <span id="m-thresh" style="font-size:.72rem;color:#555;">/400</span>
+    </div>
+
+    <button class="btn-stop" id="btn-stop">🛑 Manual Stop Timer</button>
+
+    <!-- Session join -->
+    <div class="sess-join" id="sess-join">
+      <label>Session ID (from the Start Camera phone)</label>
+      <div class="join-row">
+        <input class="session-input" id="sid-input"
+               type="text" maxlength="6" placeholder="XXXXXX"
+               autocapitalize="characters" autocomplete="off"
+               spellcheck="false" inputmode="text">
+        <button class="btn btn-primary" id="btn-join" style="max-width:110px;padding:12px;">Join</button>
+      </div>
+      <p style="font-size:.78rem;color:var(--text-dim);">
+        Or open the QR code URL from the Start Camera — the Session ID fills in automatically.
+      </p>
+    </div>
+
+    <details class="settings-panel" id="settings" style="display:none;">
+      <summary>⚙️ Detection Settings</summary>
+      <div class="settings-grid">
+        <div class="setting-row">
+          <label>Pixel sensitivity — lower = more sensitive <span id="v-px">25</span></label>
+          <input type="range" id="sld-px" min="5" max="80" value="25">
+        </div>
+        <div class="setting-row">
+          <label>Motion threshold — lower = triggers more easily <span id="v-mo">400</span></label>
+          <input type="range" id="sld-mo" min="50" max="2000" value="400" step="25">
+        </div>
+        <div class="setting-row">
+          <label>Detection zone width <span id="v-zo">20%</span></label>
+          <input type="range" id="sld-zo" min="5" max="40" value="20">
+        </div>
+        <button class="btn btn-secondary" id="btn-recal" style="font-size:.85rem;padding:10px;">🎯 Reset motion buffer</button>
+        <p style="font-size:.78rem;color:var(--text-dim);line-height:1.6;">
+          💡 Wave your hand past the finish line — bar should spike above threshold.
+          If not, lower the threshold slider.
+        </p>
+      </div>
+    </details>
+
+    <div class="results-panel" id="results" style="display:none;">
+      <h3>🏅 Results</h3>
+      <div class="lap-list" id="lap-list"></div>
+    </div>
+
+  </div>
+
+  <script>
+  // ════════════════════════════════════════════════════════════════════
+  //  Finish Camera — App Logic
+  //
+  //  TIMER ACCURACY:
+  //   The start camera sends startWallTime = Date.now() when START is pressed.
+  //   When the runner crosses: elapsedMs = Date.now() - startWallTime
+  //   This is accurate regardless of network delivery delay.
+  // ════════════════════════════════════════════════════════════════════
+  var $ = function(id) { return document.getElementById(id); };
+
+  var timerEl    = $('timer-display');
+  var statusEl   = $('status-banner');
+  var syncBar    = $('sync-bar');
+  var syncBadge  = $('sync-badge');
+  var btnRetrySync = $('btn-retry-sync');
+  var detecting  = $('detecting');
+  var videoEl    = $('video');
+  var canvas     = $('canvas');
+  var camWaiting = $('cam-waiting');
+  var btnCam     = $('btn-cam');
+  var permDenied = $('perm-denied');
+  var btnRetryCam = $('btn-retry-cam');
+  var mBar       = $('m-bar');
+  var mVal       = $('m-val');
+  var mDot       = $('m-dot');
+  var mThresh    = $('m-thresh');
+  var btnStop    = $('btn-stop');
+  var sidInput   = $('sid-input');
+  var btnJoin    = $('btn-join');
+  var lapList    = $('lap-list');
+
+  var timer          = null;
+  var detector       = null;
+  var sync           = null;
+  var raceState      = 'disconnected';
+  var lineX          = 0.5;
+  var isDragging     = false;
+  var bestMs         = Infinity;
+  var runCount       = 0;
+  var cameraReady    = false;
+  var currentSid     = '';
+  var startWallTime  = 0;  // wall-clock from start camera (for accurate timing)
+
+  window.addEventListener('load', function() {
+    timer = new RaceTimer(timerEl);
+
+    // Auto-fill session ID from QR code URL param
+    var sid = new URLSearchParams(location.search).get('session');
+    if (sid) {
+      sidInput.value = sid.toUpperCase().slice(0, 6);
+      setTimeout(joinSession, 300);
+    }
+
+    // Settings sliders
+    $('sld-px').addEventListener('input', function(e) { $('v-px').textContent = e.target.value; detector && detector.setSensitivity({ pixelThreshold: +e.target.value }); });
+    $('sld-mo').addEventListener('input', function(e) { $('v-mo').textContent = e.target.value; mThresh.textContent = '/' + e.target.value; detector && detector.setSensitivity({ motionThreshold: +e.target.value }); });
+    $('sld-zo').addEventListener('input', function(e) { $('v-zo').textContent = e.target.value + '%'; detector && detector.setSensitivity({ zoneHalf: +e.target.value / 100 / 2 }); });
+    $('btn-recal').addEventListener('click', function() { if (detector) detector._prev = null; });
+  });
+
+  // ── Join Session ──────────────────────────────────────────────────
+  btnJoin.addEventListener('click', joinSession);
+  sidInput.addEventListener('keydown', function(e) { if (e.key === 'Enter') joinSession(); });
+
+  function joinSession() {
+    var sid = sidInput.value.trim().toUpperCase();
+    if (sid.length < 4) { setStatus('Enter a valid Session ID (4+ characters)', 'error'); return; }
+    currentSid = sid;
+    btnJoin.disabled = true;
+    syncBar.style.display = 'block';
+    setSyncBar('📡 Connecting…', '');
+    setStatus('Connecting to sync server…', 'waiting');
+
+    if (sync) sync.disconnect();
+    sync = new SyncManager(sid, {
+      onStarted:      handleRaceStart,
+      onFinished:     function() {},  // finish camera is authoritative for timing
+      onModeChange:   updateSyncUI,
+      onStatusChange: function(txt) { setSyncBar('📡 ' + txt, ''); },
+      onError: function() {
+        setSyncBar('⚠️ Sync failed — check internet and tap Retry', 'failed');
+        btnRetrySync.style.display = 'block';
+        btnJoin.disabled = false;
+        setStatus('Could not connect — timer will not sync between phones', 'error');
+      }
+    });
+    sync.connect().then(function() {
+      // Reveal UI panels
+      $('sess-join').style.display = 'none';
+      camWaiting.style.display     = 'none';
+      btnCam.style.display         = 'flex';
+      $('settings').style.display  = 'block';
+      $('results').style.display   = 'block';
+      $('motion-row').style.display = 'flex';
+      mThresh.textContent = '/' + $('sld-mo').value;
+      lapList.innerHTML = '<p style="color:var(--text-dim);font-size:.85rem;">Waiting for first run…</p>';
+      raceState = 'waiting';
+    });
+  }
+
+  btnRetrySync.addEventListener('click', function() {
+    btnRetrySync.style.display = 'none';
+    setSyncBar('📡 Retrying…', '');
+    if (sync) sync.disconnect();
+    sync = new SyncManager(currentSid, {
+      onStarted:      handleRaceStart,
+      onFinished:     function() {},
+      onModeChange:   updateSyncUI,
+      onStatusChange: function(txt) { setSyncBar('📡 ' + txt, ''); },
+      onError: function() { setSyncBar('⚠️ Still failing', 'failed'); btnRetrySync.style.display = 'block'; }
+    });
+    sync.connect();
+  });
+
+  function updateSyncUI(mode, brokerName) {
+    if (mode === 'ntfy' || mode === 'mqtt') {
+      var name = (mode === 'ntfy') ? 'ntfy.sh' : brokerName;
+      syncBadge.textContent = '● ' + name + ' ✓';
+      syncBadge.style.color = '#00e676';
+      setSyncBar('📡 Connected via ' + name + ' — tap "Tap to Enable Camera" above', 'connected');
+      btnRetrySync.style.display = 'none';
+      if (raceState === 'waiting' || raceState === 'disconnected') {
+        setStatus('✅ Synced — tap the camera button above', 'ready');
+      }
+    } else if (mode === 'reconnecting') {
+      syncBadge.textContent = '● Reconnecting…';
+      syncBadge.style.color = '#ff8c00';
+      setSyncBar('📡 Reconnecting…', 'reconnecting');
+    } else {
+      syncBadge.textContent = '● Local only ⚠️';
+      syncBadge.style.color = '#ff4444';
+      setSyncBar('⚠️ No internet sync — timer will not sync between phones', 'failed');
+    }
+  }
+
+  function setSyncBar(text, cls) {
+    syncBar.textContent = text;
+    syncBar.className   = 'sync-bar' + (cls ? ' ' + cls : '');
+    syncBar.style.display = 'block';
+  }
+
+  // ── Camera ────────────────────────────────────────────────────────
+  btnCam.addEventListener('click', requestCamera);
+  btnRetryCam.addEventListener('click', requestCamera);
+
+  function requestCamera() {
+    btnCam.querySelector('.lbl').textContent = 'Waiting for permission…';
+    btnCam.querySelector('.sub').textContent = 'Look for the "Allow" prompt and tap it';
+    permDenied.style.display = 'none';
+
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    }).then(function(stream) {
+      startVideoStream(stream);
+    }).catch(function() {
+      navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        .then(startVideoStream)
+        .catch(function() {
+          btnCam.style.display   = 'none';
+          permDenied.style.display = 'flex';
+          setStatus('Camera blocked — see instructions in camera area', 'error');
+        });
+    });
+  }
+
+  function startVideoStream(stream) {
+    videoEl.srcObject = stream;
+    btnCam.style.display   = 'none';
+    permDenied.style.display = 'none';
+    cameraReady = true;
+
+    videoEl.addEventListener('loadedmetadata', function() {
+      canvas.width  = videoEl.videoWidth  || 640;
+      canvas.height = videoEl.videoHeight || 480;
+      videoEl.style.display   = 'block';
+      canvas.style.display    = 'block';
+      $('line-hint').style.display = 'block';
+      $('motion-row').style.display = 'flex';
+      initDetector();
+    }, { once: true });
+
+    setStatus('✅ Camera ready — waiting for START RACE on Phone 1…', 'ready');
+  }
+
+  // ── Motion Detector ───────────────────────────────────────────────
+  function initDetector() {
+    if (detector) detector.stop();
+    detector = new MotionDetector(videoEl, canvas, {
+      pixelThreshold:  +$('sld-px').value,
+      motionThreshold: +$('sld-mo').value,
+      lineX:           lineX,
+      zoneHalf:        +$('sld-zo').value / 100 / 2,
+
+      onCrossing: function() {
+        if (raceState !== 'running') return;
+        // TIMER FIX: compute elapsed from wall-clock reference
+        var elapsed = Date.now() - startWallTime;
+        timer.stopAtMs(elapsed);
+        raceState = 'finished';
+        detector.setActive(false);
+        finishDetected(elapsed);
+      },
+
+      onMotion: function(count) {
+        var thr   = +$('sld-mo').value;
+        var pct   = Math.min(100, (count / (thr * 2)) * 100);
+        var above = count >= thr;
+        mBar.style.width      = pct + '%';
+        mBar.style.background = above ? '#ff1744' : '#00e676';
+        mDot.classList.toggle('active', above && raceState === 'running');
+        mVal.textContent = count;
+      }
+    });
+    detector.start();
+    detector.setActive(false);
+  }
+
+  // ── Race Start — received via sync from start camera ──────────────
+  function handleRaceStart(receivedStartWallTime) {
+    if (raceState === 'running') return;
+    if (!cameraReady) {
+      setStatus('⚠️ Camera not ready — enable camera first, then re-join', 'error');
+      return;
+    }
+
+    // Store the reference timestamp from the start camera
+    startWallTime = receivedStartWallTime;
+
+    // Account for delivery delay: start display timer from the correct offset
+    var deliveryDelay = Date.now() - startWallTime;
+    raceState = 'running';
+    timer.reset();
+    timer.startWithOffset(Math.max(0, deliveryDelay));
+    detector && detector.setActive(true);
+    detecting.style.display = 'block';
+    btnStop.style.display   = 'block';
+    setStatus('🏃 Runner approaching — detecting crossing…', 'running');
+    vibrate([30]);
+    playBeep(880, 0.15);
+  }
+
+  // ── Finish Detected ───────────────────────────────────────────────
+  function finishDetected(elapsedMs) {
+    runCount++;
+    if (elapsedMs < bestMs) bestMs = elapsedMs;
+    detecting.style.display = 'none';
+    btnStop.style.display   = 'none';
+    sync && sync.signalFinish(elapsedMs);
+    setStatus('🏁 Time: ' + RaceTimer.format(elapsedMs) + ' — Run #' + runCount, 'finished');
+    vibrate([100, 50, 100]);
+    playBeep(1200, 0.4);
+    renderLap(runCount, elapsedMs);
+    setTimeout(function() {
+      if (raceState === 'finished') {
+        raceState = 'waiting'; timer.reset(); detector && detector.setActive(false);
+        setStatus('✅ Ready for next run…', 'ready');
+        sync && sync.resetToWaiting();
+      }
+    }, 4000);
+  }
+
+  // ── Manual Stop ───────────────────────────────────────────────────
+  btnStop.addEventListener('click', function() {
+    if (raceState !== 'running') return;
+    var elapsed = Date.now() - startWallTime;
+    timer.stopAtMs(elapsed);
+    raceState = 'finished';
+    detector && detector.setActive(false);
+    finishDetected(elapsed);
+  });
+
+  // ── Finish Line Drag ──────────────────────────────────────────────
+  canvas.addEventListener('mousedown',  startDrag, { passive: false });
+  canvas.addEventListener('touchstart', startDrag, { passive: false });
+  canvas.addEventListener('mousemove',  doDrag,    { passive: false });
+  canvas.addEventListener('touchmove',  doDrag,    { passive: false });
+  canvas.addEventListener('mouseup',    function() { isDragging = false; });
+  canvas.addEventListener('touchend',   function() { isDragging = false; });
+
+  function getX(e) { return e.touches ? e.touches[0].clientX : e.clientX; }
+  function startDrag(e) {
+    var rect = canvas.getBoundingClientRect();
+    if (Math.abs((getX(e) - rect.left) / rect.width - lineX) < 0.15) { isDragging = true; e.preventDefault(); }
+  }
+  function doDrag(e) {
+    if (!isDragging) return; e.preventDefault();
+    var rect = canvas.getBoundingClientRect();
+    lineX = Math.max(0.05, Math.min(0.95, (getX(e) - rect.left) / rect.width));
+    detector && detector.setLineX(lineX);
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────
+  function setStatus(msg, type) { statusEl.textContent = msg; statusEl.className = 'status-banner ' + (type || 'waiting'); }
+
+  function renderLap(num, ms) {
+    var ph = lapList.querySelector('p'); if (ph) ph.remove();
+    var isBest = ms === bestMs;
+    var div = document.createElement('div'); div.className = 'lap-item';
+    div.innerHTML = '<span class="lap-num">Run #' + num + '</span>'
+      + '<span class="lap-time' + (isBest ? ' best' : '') + '">'
+      + RaceTimer.format(ms) + (isBest ? ' 🥇' : '') + '</span>';
+    lapList.insertBefore(div, lapList.firstChild);
+  }
+
+  function playBeep(freq, dur) {
+    try {
+      var ctx = new (window.AudioContext || window.webkitAudioContext)();
+      var osc = ctx.createOscillator(); var g = ctx.createGain();
+      osc.connect(g); g.connect(ctx.destination); osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.4, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+      osc.start(); osc.stop(ctx.currentTime + dur);
+    } catch (e) {}
+  }
+
+  function vibrate(p) { if (navigator.vibrate) navigator.vibrate(p); }
+  </script>
+</body>
+</html>

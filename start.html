@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0d0d0d">
+  <title>Sprint Timer — Start</title>
+  <link rel="stylesheet" href="styles.css">
+
+  <!--
+    mqtt.js loaded synchronously (no defer) as a fallback if ntfy.sh fails.
+    ntfy.sh does NOT need any library — uses built-in WebSocket + fetch.
+  -->
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+
+  <script src="js/firebase-config.js" defer></script>
+  <script src="js/timer.js"           defer></script>
+  <script src="js/sync.js"            defer></script>
+
+  <style>
+    /* Sync status bar */
+    .sync-bar { width:100%; max-width:640px; padding:10px 14px; border-radius:8px; font-size:.85rem; text-align:center; background:var(--surface2); color:var(--text-dim); transition:all .3s; line-height:1.4; }
+    .sync-bar.connected    { background:#0d200d; color:#00e676; font-weight:600; }
+    .sync-bar.reconnecting { background:#201800; color:#ff8c00; }
+    .sync-bar.failed       { background:#1f0000; color:#ff6666; }
+
+    /* Camera button */
+    .cam-btn { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; width:100%; height:100%; background:#111; border:none; cursor:pointer; padding:20px; -webkit-tap-highlight-color:transparent; }
+    .cam-btn .lbl { font-size:1.1rem; font-weight:700; color:#fff; background:#ff4e00; padding:14px 28px; border-radius:50px; }
+    .cam-btn .sub { font-size:.82rem; color:#888; text-align:center; max-width:270px; line-height:1.5; }
+
+    /* Permission denied */
+    .perm-box { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; width:100%; height:100%; background:#1a0000; padding:20px; text-align:center; }
+    .perm-box h3 { color:#ff4444; }
+    .perm-steps { background:#2a0000; border-radius:10px; padding:14px 16px; text-align:left; font-size:.8rem; color:#ccc; line-height:1.9; width:100%; max-width:300px; }
+    .retry-btn { background:#ff4e00; color:#fff; border:none; padding:12px 28px; border-radius:50px; font-size:.95rem; font-weight:700; cursor:pointer; margin-top:4px; }
+  </style>
+</head>
+<body>
+
+  <div class="page-header">
+    <a href="index.html" class="back-btn">← Home</a>
+    <h2>🚦 Start Camera</h2>
+    <span class="badge" id="sync-badge" style="color:#ff8c00;">● Connecting…</span>
+  </div>
+
+  <div class="app" style="padding-top:12px; gap:16px;">
+
+    <div class="timer-display" id="timer-display">00:00<span class="ms">.00</span></div>
+    <div class="status-banner waiting" id="status-banner">Starting up…</div>
+
+    <!-- Live sync status — shows exactly what's happening -->
+    <div class="sync-bar" id="sync-bar">📡 Starting up…</div>
+
+    <!-- Camera -->
+    <div class="camera-wrap">
+      <button class="cam-btn" id="btn-cam">
+        <span style="font-size:52px">📷</span>
+        <span class="lbl">Tap to Enable Camera</span>
+        <span class="sub">When prompted at the top, tap <strong>"Allow"</strong></span>
+      </button>
+      <video id="video" autoplay playsinline muted
+             style="display:none; width:100%; height:100%; object-fit:cover;"></video>
+      <div class="perm-box" id="perm-denied" style="display:none;">
+        <span style="font-size:44px">🚫</span>
+        <h3>Camera Blocked</h3>
+        <div class="perm-steps">
+          <strong>iPhone/iPad:</strong> Settings → Safari → Camera → Allow<br><br>
+          <strong>Android:</strong> Tap 🔒 in address bar → Camera → Allow<br><br>
+          <strong>Windows/Mac:</strong> Tap 🔒 in address bar → Camera → Allow
+        </div>
+        <button class="retry-btn" id="btn-retry-cam">↺ Retry Camera</button>
+      </div>
+    </div>
+
+    <button class="btn btn-start" id="btn-start" disabled>🚦 START RACE</button>
+    <div class="row">
+      <button class="btn btn-reset"     id="btn-reset"     disabled>↺ Reset</button>
+      <button class="btn btn-secondary" id="btn-cdown"     style="max-width:200px;">
+        3-2-1: <strong id="cdown-lbl">ON</strong>
+      </button>
+    </div>
+
+    <!-- Session panel -->
+    <div class="session-panel">
+      <label>Session ID — share with Finish Camera</label>
+      <div class="session-id-row">
+        <div class="session-id-display" id="sid">------</div>
+        <button class="icon-btn" id="btn-copy"    title="Copy link">📋</button>
+        <button class="icon-btn" id="btn-newsess" title="New session">🔄</button>
+      </div>
+      <div class="qr-section">
+        <div id="qr-canvas"></div>
+        <p class="qr-hint">Finish camera scans this QR to join automatically</p>
+      </div>
+      <div id="sess-url" style="font-size:.72rem;color:var(--text-dim);word-break:break-all;text-align:center;margin-top:4px;"></div>
+    </div>
+
+    <details class="settings-panel">
+      <summary>⚙️ Settings</summary>
+      <div class="settings-grid">
+        <div class="setting-row">
+          <label>Countdown before start <span id="val-cd">3 s</span></label>
+          <input type="range" id="sld-cd" min="0" max="5" value="3" step="1">
+        </div>
+      </div>
+    </details>
+
+    <div class="results-panel">
+      <h3>🏅 Lap History</h3>
+      <div class="lap-list" id="lap-list">
+        <p style="color:var(--text-dim);font-size:.85rem;">No runs yet.</p>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="countdown-overlay hidden" id="cnt-overlay">3</div>
+
+  <script>
+  // ════════════════════════════════════════════════════════════════════
+  //  SESSION ID — generated HERE, right now, before ANY script loads.
+  //  This guarantees the ID always appears on screen.
+  // ════════════════════════════════════════════════════════════════════
+  (function generateAndShowSessionId() {
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    var id = '';
+    for (var i = 0; i < 6; i++) id += chars[Math.floor(Math.random() * chars.length)];
+    window._SID = id;
+    document.getElementById('sid').textContent = id;
+  })();
+
+  // ── DOM refs ──────────────────────────────────────────────────────
+  var $ = function(id) { return document.getElementById(id); };
+  var timerEl    = $('timer-display');
+  var statusEl   = $('status-banner');
+  var syncBar    = $('sync-bar');
+  var syncBadge  = $('sync-badge');
+  var videoEl    = $('video');
+  var btnCam     = $('btn-cam');
+  var permDenied = $('perm-denied');
+  var btnRetryCam = $('btn-retry-cam');
+  var btnStart   = $('btn-start');
+  var btnReset   = $('btn-reset');
+  var btnCopy    = $('btn-copy');
+  var btnNewSess = $('btn-newsess');
+  var btnCdown   = $('btn-cdown');
+  var sldCd      = $('sld-cd');
+  var lapList    = $('lap-list');
+  var cntOverlay = $('cnt-overlay');
+
+  var timer         = null;
+  var sync          = null;
+  var sessionId     = window._SID;
+  var raceState     = 'waiting';
+  var useCountdown  = true;
+  var countdownSecs = 3;
+  var cameraReady   = false;
+  var bestMs        = Infinity;
+
+  // ── Initialise once all scripts are loaded ────────────────────────
+  window.addEventListener('load', function() {
+    timer = new RaceTimer(timerEl);
+    setStatus('Tap "Enable Camera", then share the Session ID', 'waiting');
+    buildShareUI(sessionId);
+    connectSync(sessionId);
+  });
+
+  // ── Share URL + QR ────────────────────────────────────────────────
+  function buildShareUI(sid) {
+    var url = location.origin + location.pathname.replace('start.html', 'finish.html') + '?session=' + sid;
+    $('sess-url').textContent = url;
+    $('sid').textContent      = sid;
+    $('qr-canvas').innerHTML  = '';
+    try {
+      new QRCode($('qr-canvas'), { text: url, width: 140, height: 140, colorDark: '#ffffff', colorLight: '#000000', correctLevel: QRCode.CorrectLevel.M });
+    } catch (e) {}
+  }
+
+  // ── Sync ──────────────────────────────────────────────────────────
+  function connectSync(sid) {
+    if (sync) sync.disconnect();
+    syncBadge.textContent = '● Connecting…';
+    syncBadge.style.color = '#ff8c00';
+    setSyncBar('📡 Starting connection…', '');
+
+    sync = new SyncManager(sid, {
+      onStarted:      function() {},    // start camera drives its own clock
+      onFinished:     handleRemoteFinish,
+      onModeChange:   updateSyncUI,
+      onStatusChange: function(txt) { setSyncBar('📡 ' + txt, ''); },
+      onError: function() {
+        setSyncBar('⚠️ Could not connect — check internet and reload the page', 'failed');
+      }
+    });
+    sync.connect().then(function() {
+      sync.createSession();
+    });
+  }
+
+  function updateSyncUI(mode, brokerName) {
+    if (mode === 'ntfy' || mode === 'mqtt') {
+      var name = (mode === 'ntfy') ? 'ntfy.sh' : brokerName;
+      syncBadge.textContent = '● ' + name + ' ✓';
+      syncBadge.style.color = '#00e676';
+      setSyncBar('📡 Connected via ' + name + ' — share the Session ID below with Phone 2', 'connected');
+    } else if (mode === 'reconnecting') {
+      syncBadge.textContent = '● Reconnecting…';
+      syncBadge.style.color = '#ff8c00';
+      setSyncBar('📡 Reconnecting…', 'reconnecting');
+    } else {
+      syncBadge.textContent = '● Local only ⚠️';
+      syncBadge.style.color = '#ff4444';
+      setSyncBar('⚠️ No internet sync — timers will NOT sync between phones', 'failed');
+    }
+  }
+
+  function setSyncBar(text, cls) {
+    syncBar.textContent = text;
+    syncBar.className   = 'sync-bar' + (cls ? ' ' + cls : '');
+  }
+
+  // ── Camera ────────────────────────────────────────────────────────
+  btnCam.addEventListener('click', requestCamera);
+  btnRetryCam.addEventListener('click', requestCamera);
+
+  function requestCamera() {
+    btnCam.querySelector('.lbl').textContent = 'Waiting for permission…';
+    btnCam.querySelector('.sub').textContent = 'Look for the "Allow" prompt and tap it';
+    permDenied.style.display = 'none';
+
+    // Try rear camera first (phones); any camera fallback (laptops/desktops)
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+      audio: false
+    }).then(function(stream) {
+      showCamera(stream);
+    }).catch(function() {
+      navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        .then(showCamera)
+        .catch(function() {
+          btnCam.style.display   = 'none';
+          permDenied.style.display = 'flex';
+          setStatus('Camera blocked — see instructions inside camera area', 'error');
+        });
+    });
+  }
+
+  function showCamera(stream) {
+    videoEl.srcObject     = stream;
+    videoEl.style.display = 'block';
+    btnCam.style.display  = 'none';
+    permDenied.style.display = 'none';
+    cameraReady = true;
+    btnStart.disabled = false;
+    setStatus('Ready — press START RACE when runner is set', 'ready');
+  }
+
+  // ── Start Race ────────────────────────────────────────────────────
+  btnStart.addEventListener('click', function() {
+    if (raceState === 'running' || raceState === 'countdown') return;
+    if (!cameraReady) { requestCamera(); return; }
+    if (useCountdown && countdownSecs > 0) {
+      runCountdown(countdownSecs).then(fireStart);
+    } else {
+      fireStart();
+    }
+  });
+
+  function runCountdown(secs) {
+    return new Promise(function(resolve) {
+      raceState = 'countdown';
+      btnStart.disabled = true;
+      var n = secs;
+      function show() { cntOverlay.classList.remove('hidden','go'); cntOverlay.textContent = n; playBeep(800, 0.15); }
+      show();
+      var iv = setInterval(function() {
+        n--;
+        if (n > 0) { cntOverlay.textContent = n; playBeep(800, 0.15); }
+        else {
+          clearInterval(iv);
+          cntOverlay.classList.add('go');
+          cntOverlay.textContent = 'GO!';
+          playBeep(1200, 0.3);
+          setTimeout(function() { cntOverlay.classList.add('hidden'); resolve(); }, 600);
+        }
+      }, 1000);
+    });
+  }
+
+  function fireStart() {
+    // Record exact wall-clock time — broadcast to finish camera
+    var startWallTime = Date.now();
+    raceState = 'running';
+    timer.reset();
+    timer.start();
+    btnStart.disabled = true;
+    btnReset.disabled = false;
+    setStatus('🏃 Race running — waiting for finish camera…', 'running');
+    sync.signalStart(startWallTime);
+    vibrate([50]);
+  }
+
+  // ── Finish received from finish camera ────────────────────────────
+  function handleRemoteFinish(data) {
+    if (raceState !== 'running') return;
+    var ms = data.elapsedMs;
+    timer.stopAtMs(ms);
+    raceState = 'finished';
+    if (ms < bestMs) bestMs = ms;
+    renderLap(ms);
+    setStatus('🏁 Finished! Time: ' + RaceTimer.format(ms), 'finished');
+    vibrate([100, 50, 100]);
+    btnStart.disabled = false;
+  }
+
+  // ── Reset ─────────────────────────────────────────────────────────
+  btnReset.addEventListener('click', function() {
+    timer.reset(); raceState = 'waiting';
+    btnStart.disabled = !cameraReady;
+    btnReset.disabled = true;
+    setStatus('Ready for next run', 'ready');
+    sync && sync.resetToWaiting();
+  });
+
+  btnNewSess.addEventListener('click', function() {
+    if (!confirm('Start a new session? This disconnects the finish camera.')) return;
+    timer.reset(); raceState = 'waiting'; bestMs = Infinity;
+    lapList.innerHTML = '<p style="color:var(--text-dim);font-size:.85rem;">No runs yet.</p>';
+    btnStart.disabled = !cameraReady; btnReset.disabled = true;
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    var id = '';
+    for (var i = 0; i < 6; i++) id += chars[Math.floor(Math.random() * chars.length)];
+    sessionId = id; window._SID = id;
+    buildShareUI(id);
+    connectSync(id);
+  });
+
+  btnCopy.addEventListener('click', function() {
+    var url = location.origin + location.pathname.replace('start.html', 'finish.html') + '?session=' + sessionId;
+    navigator.clipboard.writeText(url).then(function() {
+      btnCopy.textContent = '✅'; setTimeout(function() { btnCopy.textContent = '📋'; }, 1500);
+    }).catch(function() { btnCopy.textContent = '❌'; });
+  });
+
+  btnCdown.addEventListener('click', function() {
+    useCountdown = !useCountdown;
+    $('cdown-lbl').textContent = useCountdown ? 'ON' : 'OFF';
+  });
+  sldCd.addEventListener('input', function() {
+    countdownSecs = +sldCd.value;
+    $('val-cd').textContent = countdownSecs + ' s';
+  });
+
+  // ── Helpers ───────────────────────────────────────────────────────
+  function setStatus(msg, type) {
+    statusEl.textContent = msg;
+    statusEl.className   = 'status-banner ' + (type || 'waiting');
+  }
+
+  function renderLap(ms) {
+    var ph = lapList.querySelector('p'); if (ph) ph.remove();
+    var isBest = ms === bestMs;
+    var div = document.createElement('div'); div.className = 'lap-item';
+    div.innerHTML = '<span class="lap-num">Run #' + (lapList.children.length + 1) + '</span>'
+      + '<span class="lap-time' + (isBest ? ' best' : '') + '">'
+      + RaceTimer.format(ms) + (isBest ? ' 🥇' : '') + '</span>';
+    lapList.insertBefore(div, lapList.firstChild);
+  }
+
+  function playBeep(freq, dur) {
+    try {
+      var ctx = new (window.AudioContext || window.webkitAudioContext)();
+      var osc = ctx.createOscillator(); var g = ctx.createGain();
+      osc.connect(g); g.connect(ctx.destination); osc.frequency.value = freq;
+      g.gain.setValueAtTime(0.3, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+      osc.start(); osc.stop(ctx.currentTime + dur);
+    } catch (e) {}
+  }
+
+  function vibrate(p) { if (navigator.vibrate) navigator.vibrate(p); }
+  </script>
+</body>
+</html>

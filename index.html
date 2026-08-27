@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0d0d0d">
+  <title>Sprint Timer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <div class="hero"><div class="logo">🏁</div><h1>Sprint Timer</h1><p class="subtitle">Two-camera precision race timing</p></div>
+    <div class="role-select">
+      <h2>Select Camera Role</h2>
+      <div class="role-cards">
+        <a href="start.html" class="role-card start-card"><div class="role-icon">🚦</div><h3>Start Camera</h3><p>Place at the <strong>start line</strong>. Creates the session and fires the timer.</p></a>
+        <a href="finish.html" class="role-card finish-card"><div class="role-icon">🏁</div><h3>Finish Camera</h3><p>Place at the <strong>finish line</strong>. Detects the runner and stops the timer.</p></a>
+      </div>
+    </div>
+    <div class="instructions">
+      <h3>📋 Setup</h3>
+      <ol>
+        <li>Open <strong>Start Camera</strong> on Phone 1 — wait for green <strong>● ntfy.sh ✓</strong> or <strong>● EMQX ✓</strong>.</li>
+        <li>Open <strong>Finish Camera</strong> on Phone 2 — enter Session ID → <strong>Join</strong>. Wait for same green badge.</li>
+        <li>On both phones, tap <strong>"Tap to Enable Camera"</strong> → tap <strong>Allow</strong>.</li>
+        <li>Drag the <strong>🏁 FINISH</strong> line on Phone 2 to align with your real finish line.</li>
+        <li>Press <strong>START RACE</strong> on Phone 1 — both timers sync automatically.</li>
+        <li>Timer stops automatically when runner crosses. Use <strong>🛑 Manual Stop</strong> as backup.</li>
+      </ol>
+    </div>
+    <div style="font-size:.78rem;color:var(--text-dim);background:var(--surface);border-radius:8px;padding:14px;text-align:center;max-width:480px;width:100%;line-height:1.7;">
+      📡 Sync uses <strong>ntfy.sh</strong> (port 443 — works on ALL networks) with MQTT fallback.<br>
+      Both devices need internet. Camera requires HTTPS (GitHub Pages).
+    </div>
+  </div>
+</body>
+</html>
